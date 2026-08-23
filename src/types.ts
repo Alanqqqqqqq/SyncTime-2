@@ -78,6 +78,8 @@ export interface ItineraryDay {
 export interface Trip {
   id: string;
   authorId: string;
+  authorName?: string;    // ✨ 已補上：作者名字
+  authorAvatar?: string;  // ✨ 已補上：作者頭像
   country: string;
   cities: string[];
   startDate: string;
@@ -115,19 +117,25 @@ export interface Notification {
   createdAt: string;
 }
 
-export interface TripComment {
-  id: string;
-  authorId: string;
-  text: string;
-  createdAt: string;
-  likesCount?: number;
-}
-
 export interface CommentReply {
   id: string;
   authorId: string;
+  authorName?: string;
+  authorAvatar?: string;
   text: string;
   createdAt: string;
+}
+
+export interface TripComment {
+  id: string;
+  authorId: string;
+  authorName?: string;
+  authorAvatar?: string;
+  text: string;
+  createdAt: string;
+  likesCount?: number;
+  isLiked?: boolean;
+  replies?: CommentReply[];
 }
 
 export interface BarPost {

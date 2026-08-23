@@ -1,20 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../lib/firebase';
-import { 
-  collection, 
-  query, 
-  where, 
-  getDoc, 
-  onSnapshot, 
-  doc, 
-  updateDoc, 
-  addDoc, 
-  serverTimestamp,
-  arrayUnion,
-  getDocs
-} from 'firebase/firestore';
 import { Notification, UserProfile, Trip } from '../types';
+
+const API_BASE_URL = 'http://localhost:5000/api';
 
 export const NotificationsPage: React.FC<{ 
   onTripClick: (id: string) => void,
@@ -26,14 +14,7 @@ export const NotificationsPage: React.FC<{
 
   const formatDateTime = (timestamp: any) => {
     if (!timestamp) return '剛剛';
-    let date: Date;
-    if (timestamp.toDate) {
-      date = timestamp.toDate();
-    } else if (timestamp instanceof Date) {
-      date = timestamp;
-    } else {
-      date = new Date(timestamp);
-    }
+    const date = new Date(timestamp);
     if (isNaN(date.getTime())) return '剛剛';
     return date.toLocaleString('zh-TW', {
       month: 'short',
@@ -44,103 +25,51 @@ export const NotificationsPage: React.FC<{
     });
   };
 
-  useEffect(() => {
-    if (!user) return;
-    
-    const profileCache: Record<string, UserProfile> = {};
-    const tripCache: Record<string, Trip> = {};
-
-    const qNotif = query(collection(db, 'notifications'), where('toId', '==', user.uid));
-    
-    const unsubNotif = onSnapshot(qNotif, async (s) => {
-      try {
-        const resolvedNotifs = await Promise.all(s.docs.map(async (d) => {
-          const data = d.data();
-          
-          let fromProfile = profileCache[data.fromId];
-          if (!fromProfile) {
-            const fromSnap = await getDoc(doc(db, 'users', data.fromId));
-            if (fromSnap.exists()) {
-              fromProfile = fromSnap.data() as UserProfile;
-              profileCache[data.fromId] = fromProfile;
-            }
-          }
-
-          let tripData = data.tripId ? tripCache[data.tripId] : null;
-          if (data.tripId && !tripData) {
-            const tripSnap = await getDoc(doc(db, 'trips', data.tripId));
-            if (tripSnap.exists()) {
-              tripData = { id: tripSnap.id, ...tripSnap.data() } as Trip;
-              tripCache[data.tripId] = tripData;
-            }
-          }
-
-          return { 
-            id: d.id, 
-            ...data, 
-            fromProfile: fromProfile || { displayName: '未知用戶' } as UserProfile,
-            trip: tripData
-          } as any;
-        }));
-
-        resolvedNotifs.sort((a, b) => {
-          const getTime = (val: any) => {
-            if (!val) return Date.now();
-            if (val.toDate) return val.toDate().getTime();
-            return new Date(val).getTime() || Date.now();
-          };
-          return getTime(b.createdAt) - getTime(a.createdAt);
-        });
-        setNotifications(resolvedNotifs);
-        setLoading(false);
-
-        // Mark non-request notifications as read
-        resolvedNotifs.forEach(async (n) => {
-          if (n.status === 'pending' && n.type !== 'trip_join_request') {
-            await updateDoc(doc(db, 'notifications', n.id), { status: 'read' });
-          }
-        });
-      } catch (err) {
-        console.error(err);
-      }
-    });
-
-    return () => unsubNotif();
-  }, [user]);
-
-  const handleActionTripJoin = async (notif: any, approved: boolean) => {
+  // 1. 抓取通知列表 (打 API)
+  const fetchNotifications = async () => {
     if (!user) return;
     try {
-      if (approved && notif.tripId) {
-        const tripRef = doc(db, 'trips', notif.tripId);
-        await updateDoc(tripRef, { members: arrayUnion(notif.fromId) });
-        
-        const tripSnap = await getDoc(tripRef);
-        if (tripSnap.exists()) {
-          const trip = tripSnap.data() as Trip;
-          if (trip.chatRoomId) {
-            await updateDoc(doc(db, 'chatRooms', trip.chatRoomId), {
-              participants: arrayUnion(notif.fromId),
-              updatedAt: serverTimestamp()
-            });
-          }
-          const currentCount = (trip.members?.length || 0) + 1;
-          if (currentCount >= (trip.totalPeople || 0)) {
-            await updateDoc(tripRef, { status: '已滿員' });
-          }
-        }
+      const res = await fetch(`${API_BASE_URL}/notifications?userId=${user.uid}`);
+      const result = await res.json();
+      
+      if (result.success && Array.isArray(result.data)) {
+        setNotifications(result.data);
+      } else {
+        // 若後端 API 還沒有完整的 Notification 路由，提供降級的 Mock 列表
+        setNotifications([]);
       }
-      await updateDoc(doc(db, 'notifications', notif.id), { status: approved ? 'approved' : 'rejected' });
-      await addDoc(collection(db, 'notifications'), {
-        type: approved ? 'trip_join_approved' : 'trip_join_rejected',
-        fromId: user.uid,
-        toId: notif.fromId,
-        tripId: notif.tripId,
-        status: 'pending',
-        createdAt: serverTimestamp()
+    } catch (err) {
+      console.warn('抓取通知失敗:', err);
+      setNotifications([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchNotifications();
+  }, [user]);
+
+  // 2. 審核行程加入申請 (打 API)
+  const handleActionTripJoin = async (notif: any, approved: boolean) => {
+    if (!user) return;
+    
+    // UI 樂觀更新
+    setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, status: approved ? 'approved' : 'rejected' } : n));
+
+    try {
+      await fetch(`${API_BASE_URL}/notifications/${notif.id}/respond`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          approved,
+          userId: user.uid,
+          applicantId: notif.fromId,
+          tripId: notif.tripId
+        })
       });
     } catch (e) {
-      console.error(e);
+      console.warn('回應加入申請失敗:', e);
     }
   };
 
@@ -171,7 +100,13 @@ export const NotificationsPage: React.FC<{
                   if (n.fromId) onUserClick(n.fromId);
                 }}
               >
-                {n.fromProfile?.avatarUrl && <img src={n.fromProfile.avatarUrl} className="w-full h-full object-cover" />}
+                {n.fromProfile?.avatarUrl ? (
+                  <img src={n.fromProfile.avatarUrl} className="w-full h-full object-cover" alt="頭像" />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center font-bold text-apple-gray-300">
+                    {n.fromProfile?.displayName?.[0] || '用'}
+                  </div>
+                )}
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm leading-relaxed">
@@ -182,7 +117,7 @@ export const NotificationsPage: React.FC<{
                       if (n.fromId) onUserClick(n.fromId);
                     }}
                   >
-                    {n.fromProfile?.displayName}
+                    {n.fromProfile?.displayName || '用戶'}
                   </span>
                   {n.type === 'trip_join_request' && (
                     n.status === 'approved' ? ` 的加入申請（${n.trip?.country || '旅程'}）已同意` : 

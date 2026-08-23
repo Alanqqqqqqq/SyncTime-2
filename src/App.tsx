@@ -63,7 +63,7 @@ const AppContent = () => {
             <p className="text-apple-gray-400 font-light px-4">探索世界，找尋最合適的旅伴，精彩生活，與君共時。</p>
           </div>
           <button
-            onClick={login}
+            onClick={() => login('hong@example.com')}
             className="w-full h-14 bg-apple-gray-600 text-white rounded-2xl flex items-center justify-center gap-3 font-medium hover:bg-apple-gray-500 transition-colors shadow-sm"
           >
             <LogIn size={20} />
@@ -80,13 +80,9 @@ const AppContent = () => {
       case 'bar': return <TravelBarView onChatClick={handleOpenChat} onAvatarClick={setSelectedUserId} />;
       case 'add': return <CreateTripView onCancel={() => setActiveTab('home')} />;
       case 'chat': return (
-        <ChatPage 
-          initialRoomId={selectedChatRoomId} 
-          onAvatarClick={setSelectedUserId} 
-          onBackToTrip={(tid) => {
-            setSelectedTripId(tid);
-            setSelectedChatRoomId(null);
-          }}
+      <ChatPage
+          activeRoomId={selectedChatRoomId || undefined}
+          onBack={() => setActiveTab('home')}
         />
       );
       case 'notifications': return <NotificationsPage onTripClick={setSelectedTripId} onUserClick={setSelectedUserId} />;

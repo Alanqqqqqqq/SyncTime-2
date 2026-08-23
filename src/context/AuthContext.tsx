@@ -1,96 +1,96 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { User, onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut } from 'firebase/auth';
-import { auth, db } from '../lib/firebase';
-import { doc, getDoc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
-import { UserProfile } from '../types';
+import React, { createContext, useContext, useState, useEffect } from 'react';
+
+interface User {
+  uid: string;
+  displayName: string;
+  email: string;
+  avatarUrl?: string;
+  // 相容舊有的偏好設定與好友屬性
+  gestureSettings?: Record<string, any>;
+  hiddenItems?: string[];
+  friends?: string[];
+}
 
 interface AuthContextType {
   user: User | null;
-  profile: UserProfile | null;
+  profile: User | null;
+  login: (email: string) => Promise<boolean>;
+  logout: () => void;
   loading: boolean;
-  login: () => Promise<void>;
-  logout: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const AuthContext = createContext<AuthContextType>({
+  user: null,
+  profile: null,
+  login: async () => false,
+  logout: () => {},
+  loading: true,
+});
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // 初始化：從 localStorage 讀取暫存登入狀態
   useEffect(() => {
-    let unsubscribeProfile: (() => void) | null = null;
-
-    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
-      setUser(user);
-      if (user) {
-        // Real-time listener for profile
-        unsubscribeProfile = onSnapshot(doc(db, 'users', user.uid), async (docSnap) => {
-          if (docSnap.exists()) {
-            setProfile(docSnap.data() as UserProfile);
-            setLoading(false);
-          } else {
-            // Initialize profile if it doesn't exist
-            const newProfile: UserProfile = {
-              uid: user.uid,
-              displayName: user.displayName || '新用戶',
-              username: user.email?.split('@')[0] || user.uid.slice(0, 8),
-              avatarUrl: user.photoURL || '',
-              createdAt: new Date().toISOString(),
-            };
-            await setDoc(doc(db, 'users', user.uid), {
-              ...newProfile,
-              createdAt: serverTimestamp(),
-            });
-            // onSnapshot will trigger again after setDoc
-          }
-        });
-      } else {
-        setProfile(null);
-        if (unsubscribeProfile) unsubscribeProfile();
-        setLoading(false);
+    const savedUser = localStorage.getItem('app_user');
+    if (savedUser) {
+      try {
+        setUser(JSON.parse(savedUser));
+      } catch (e) {
+        console.error('解析 User 失敗', e);
       }
-    });
-
-    return () => {
-      unsubscribeAuth();
-      if (unsubscribeProfile) unsubscribeProfile();
-    };
+    } else {
+      // 預設給予 1 號使用者 (Hong) 當作測試帳號
+      const defaultUser = { 
+        uid: '1', 
+        displayName: 'Hong', 
+        email: 'hong@example.com',
+        gestureSettings: {},
+        hiddenItems: [],
+        friends: []
+      };
+      setUser(defaultUser);
+      localStorage.setItem('app_user', JSON.stringify(defaultUser));
+    }
+    setLoading(false);
   }, []);
 
-  const login = async () => {
+  const login = async (email: string) => {
     try {
-      const provider = new GoogleAuthProvider();
-      await signInWithPopup(auth, provider);
-    } catch (error: any) {
-      console.error('Login error:', error);
-      if (error.code === 'auth/popup-blocked') {
-        alert('登入視窗被瀏覽器封鎖，請允許快顯視窗或點擊網址列旁的圖示。');
-      } else if (error.code === 'auth/cancelled-popup-request') {
-        // This often happens if the user clicks login multiple times quickly
-        console.log('Popup request cancelled.');
-      } else {
-        alert('登入時發生錯誤，請稍後再試。');
+      const res = await fetch('http://localhost:5000/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json();
+      if (data.success) {
+        const fullUser = {
+          ...data.data,
+          gestureSettings: {},
+          hiddenItems: [],
+          friends: []
+        };
+        setUser(fullUser);
+        localStorage.setItem('app_user', JSON.stringify(fullUser));
+        return true;
       }
+    } catch (e) {
+      console.error('Login error', e);
     }
+    return false;
   };
 
-  const logout = async () => {
-    await signOut(auth);
+  const logout = () => {
+    setUser(null);
+    localStorage.removeItem('app_user');
   };
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, login, logout }}>
+    <AuthContext.Provider value={{ user, profile: user, login, logout, loading }}>
       {children}
     </AuthContext.Provider>
   );
 };
 
-export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
-};
+export const useAuth = () => useContext(AuthContext);

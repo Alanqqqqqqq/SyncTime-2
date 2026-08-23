@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Plane, Plus, MapPin, Calendar, Users, Info, Map as MapIcon, X, Search } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { collection, addDoc, serverTimestamp, doc, updateDoc } from 'firebase/firestore';
+import { Plus, Calendar, X, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { motion, AnimatePresence } from 'motion/react';
-import { BudgetLevel, SeekingGender, Trip, TripStatus, Accommodation } from '../types';
+import { motion, AnimatePresence } from 'framer-motion';
+import { BudgetLevel, SeekingGender, Trip, Accommodation } from '../types';
 import { COUNTRIES, getCitiesByCountry } from '../lib/locationData';
+import { createTripAPI } from '../services/api';
+
+const API_BASE_URL = 'http://localhost:5000/api';
 
 const Label = ({ children, required = false }: { children: React.ReactNode, required?: boolean }) => (
   <label className="block text-sm font-medium text-apple-gray-400 mb-2">
@@ -57,7 +58,7 @@ const AutocompleteInput = ({
       const matches = suggestions.filter(s => 
         s.toLowerCase().includes(query) && s.toLowerCase() !== query
       );
-      setFiltered(matches.slice(0, 5)); // Limit to top 5
+      setFiltered(matches.slice(0, 5));
       setIsOpen(matches.length > 0);
     } else {
       setFiltered([]);
@@ -176,23 +177,8 @@ export const CreateTripView: React.FC<{ onCancel: () => void, editingTrip?: Trip
     }
   };
 
-  const addAccommodation = () => setAccommodations([...accommodations, { id: Math.random().toString(36).substr(2, 9), note: '', hotelName: '', address: '', mapLink: '' }]);
-  const removeAccommodation = (id: string) => {
-    if (accommodations.length > 1) {
-      setAccommodations(accommodations.filter(a => a.id !== id));
-    }
-  };
-  const updateAccommodation = (id: string, field: keyof Accommodation, val: string) => {
-    setAccommodations(accommodations.map(a => a.id === id ? { ...a, [field]: val } : a));
-  };
-
   const handleSubmit = async () => {
     if (isSubmitting) return;
-
-    if (!user) {
-      alert('請先登入帳號再發佈貼文');
-      return;
-    }
 
     const trimmedCountry = country.trim();
     const validCities = cities.map(c => c.trim()).filter(Boolean);
@@ -228,84 +214,38 @@ export const CreateTripView: React.FC<{ onCancel: () => void, editingTrip?: Trip
       return;
     }
 
-    if (totalPeople < 1) {
-      alert('旅遊總人數至少需為 1 人');
-      return;
-    }
-
-    if (recruitingCount < 1) {
-      alert('預計徵旅伴人數至少需為 1 人');
-      return;
-    }
-
-    if (recruitingCount > totalPeople) {
-      alert('預計徵旅伴人數不能大於旅遊總人數');
-      return;
-    }
-
     setFieldErrors({});
     setIsSubmitting(true);
-    const path = editingTrip ? `trips/${editingTrip.id}` : 'trips';
+
+    const payload = {
+      author_id: user?.uid ? (isNaN(Number(user.uid)) ? 1 : Number(user.uid)) : 1,
+      country: trimmedCountry,
+      cities: validCities,
+      start_date: startDate,
+      end_date: endDate,
+      total_people: Number(totalPeople) || 1,
+      recruiting_count: Number(recruitingCount) || 1,
+      seeking_gender: seekingGender,
+      budget_level: budgetLevel,
+      notes,
+    };
+
     try {
-      const tripData = {
-        authorId: user.uid,
-        country: trimmedCountry,
-        cities: validCities,
-        startDate,
-        endDate,
-        isAdjustable,
-        departureCountry,
-        departureCity,
-        totalPeople: Number(totalPeople),
-        recruitingCount: Number(recruitingCount),
-        seekingGender,
-        arrivalMethod,
-        transportInfo,
-        accommodationStatus,
-        accommodations: accommodationStatus === '已定' ? accommodations.filter(a => a.address || a.note || a.hotelName) : [],
-        notes,
-        budgetLevel,
-        isFriendsOnly,
-        status: editingTrip ? editingTrip.status : '徵人中' as TripStatus,
-        updatedAt: serverTimestamp(),
-      };
-
       if (editingTrip) {
-        const currentMembers = editingTrip.members || [];
-        const updatedMembers = currentMembers.includes(user.uid) 
-          ? currentMembers 
-          : [user.uid, ...currentMembers];
-        
-        await updateDoc(doc(db, 'trips', editingTrip.id), {
-          ...tripData,
-          members: updatedMembers
+        const res = await fetch(`${API_BASE_URL}/trips/${editingTrip.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
         });
+        if (!res.ok) throw new Error('更新失敗');
       } else {
-        const docRef = await addDoc(collection(db, 'trips'), {
-          ...tripData,
-          createdAt: serverTimestamp(),
-          commentsCount: 0,
-          members: [user.uid],
-        });
-
-        // Create associated Group Chat Room
-        const chatRoomRef = await addDoc(collection(db, 'chatRooms'), {
-          type: 'group',
-          tripId: docRef.id,
-          name: `【${tripData.country}】旅友群聊`,
-          participants: [user.uid],
-          lastMessage: '歡迎加入旅程！本群提供各位旅友互相討論與安排行程使用。',
-          updatedAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          authorId: user.uid
-        });
-
-        // Link back to trip
-        await updateDoc(docRef, { chatRoomId: chatRoomRef.id });
+        await createTripAPI(payload);
       }
+      alert(editingTrip ? '行程更新成功！' : '行程發布成功！');
       onCancel();
     } catch (e) {
-      handleFirestoreError(e, editingTrip ? OperationType.UPDATE : OperationType.CREATE, path);
+      console.error('發布/更新行程失敗:', e);
+      alert('發布失敗，請確認後端伺服器 (http://localhost:5000) 是否順利運行！');
     } finally {
       setIsSubmitting(false);
     }
@@ -329,14 +269,14 @@ export const CreateTripView: React.FC<{ onCancel: () => void, editingTrip?: Trip
         {/* Destination */}
         <section className="space-y-4">
           <div>
-            <Label required>預計前往國家（想避免翻譯問題者請填寫英文）</Label>
+            <Label required>預計前往國家</Label>
             <AutocompleteInput 
               value={country} 
               onChange={val => {
                 setCountry(val);
                 if (fieldErrors.country) setFieldErrors(prev => ({ ...prev, country: false }));
               }} 
-              placeholder="例如：義大利"
+              placeholder="例如：日本"
               suggestions={COUNTRIES}
               hasError={fieldErrors.country}
             />
@@ -401,11 +341,6 @@ export const CreateTripView: React.FC<{ onCancel: () => void, editingTrip?: Trip
                   className="flex-1 bg-transparent text-sm focus:outline-none"
                 />
               </div>
-              {fieldErrors.startDate && (
-                <p className="text-xs text-red-500 font-bold mt-1 flex items-center gap-1">
-                  ⚠️ 請選擇預計旅遊開始日期
-                </p>
-              )}
             </div>
 
             <div className="flex items-center justify-center">
@@ -427,11 +362,6 @@ export const CreateTripView: React.FC<{ onCancel: () => void, editingTrip?: Trip
                   className="flex-1 bg-transparent text-sm focus:outline-none"
                 />
               </div>
-              {fieldErrors.endDate && (
-                <p className="text-xs text-red-500 font-bold mt-1 flex items-center gap-1">
-                  ⚠️ 請選擇預計旅遊結束日期
-                </p>
-              )}
             </div>
           </div>
           <div className="flex items-center gap-2 pt-2">
@@ -506,92 +436,6 @@ export const CreateTripView: React.FC<{ onCancel: () => void, editingTrip?: Trip
           </div>
         </section>
 
-        {/* Arrival & Transport */}
-        <section className="space-y-4">
-          <div>
-            <Label>抵達目的地方式</Label>
-            <Input value={arrivalMethod} onChange={e => setArrivalMethod(e.target.value)} placeholder="如：飛機、高鐵" />
-          </div>
-          <div>
-            <Label>交通資訊</Label>
-            <Input value={transportInfo} onChange={e => setTransportInfo(e.target.value)} placeholder="如：航空公司｜航班號" />
-          </div>
-        </section>
-
-        {/* Accommodation */}
-        <section className="space-y-4">
-          <Label>住宿安排</Label>
-          <div className="flex bg-apple-gray-50 rounded-xl p-1">
-            <button 
-              onClick={() => setAccommodationStatus('已定')}
-              className={`flex-1 py-2 text-sm rounded-lg transition-all ${accommodationStatus === '已定' ? 'bg-white shadow text-apple-gray-600 font-semibold' : 'text-apple-gray-300'}`}
-            >
-              已定
-            </button>
-            <button 
-              onClick={() => setAccommodationStatus('待定')}
-              className={`flex-1 py-2 text-sm rounded-lg transition-all ${accommodationStatus === '待定' ? 'bg-white shadow text-apple-gray-600 font-semibold' : 'text-apple-gray-300'}`}
-            >
-              待定
-            </button>
-          </div>
-          {accommodationStatus === '已定' && (
-            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} className="space-y-4 pt-2">
-              {accommodations.map((acc, index) => (
-                <div key={acc.id} className="p-4 bg-apple-gray-50/50 rounded-2xl border border-apple-gray-100/50 relative">
-                  <div className="flex gap-2 mb-2">
-                    <div className="flex-[2]">
-                      <input 
-                        value={acc.note} 
-                        onChange={e => updateAccommodation(acc.id, 'note', e.target.value)} 
-                        placeholder="第一天 / 城市" 
-                        className="w-full h-10 bg-white rounded-lg px-3 text-xs focus:outline-none border border-apple-gray-100"
-                      />
-                    </div>
-                    <div className="flex-[3]">
-                      <input 
-                        value={acc.hotelName} 
-                        onChange={e => updateAccommodation(acc.id, 'hotelName', e.target.value)} 
-                        placeholder="酒店名稱" 
-                        className="w-full h-10 bg-white rounded-lg px-3 text-xs focus:outline-none border border-apple-gray-100"
-                      />
-                    </div>
-                    {accommodations.length > 1 && (
-                      <button onClick={() => removeAccommodation(acc.id)} className="p-2 text-red-300">
-                        <X size={16} />
-                      </button>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <Input 
-                      value={acc.address} 
-                      onChange={e => updateAccommodation(acc.id, 'address', e.target.value)} 
-                      placeholder="住宿地址" 
-                    />
-                    <div className="relative">
-                      <div className="absolute left-4 top-1/2 -translate-y-1/2 text-apple-gray-300">
-                        <MapIcon size={16} />
-                      </div>
-                      <input 
-                        value={acc.mapLink} 
-                        onChange={e => updateAccommodation(acc.id, 'mapLink', e.target.value)} 
-                        placeholder="Google Map 連結" 
-                        className="w-full h-12 bg-apple-gray-50 rounded-xl pl-11 pr-4 text-sm focus:outline-none focus:ring-1 focus:ring-apple-gray-200"
-                      />
-                    </div>
-                  </div>
-                </div>
-              ))}
-              <button 
-                onClick={addAccommodation}
-                className="flex items-center gap-1 text-sm text-apple-gray-400 font-medium py-2 hover:text-apple-gray-600 transition-colors w-full justify-center"
-              >
-                <Plus size={16} /> 新增住宿
-              </button>
-            </motion.div>
-          )}
-        </section>
-
         {/* Notes */}
         <section className="space-y-4">
           <div>
@@ -602,25 +446,6 @@ export const CreateTripView: React.FC<{ onCancel: () => void, editingTrip?: Trip
               className="w-full h-32 bg-apple-gray-50 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-1 focus:ring-apple-gray-200 resize-none"
               placeholder="寫下你的要求或期待..."
             />
-          </div>
-
-          <div className="flex items-center justify-between p-4 bg-apple-gray-50/50 rounded-2xl border border-apple-gray-100/30">
-            <div className="flex flex-col">
-              <span className="text-sm font-semibold text-apple-gray-600">僅對好友展示。</span>
-              <span className="text-[10px] text-apple-gray-300">開啟後，只有您的好友能看見此徵旅伴訊息</span>
-            </div>
-            <button
-              onClick={() => setIsFriendsOnly(!isFriendsOnly)}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${
-                isFriendsOnly ? 'bg-apple-blue' : 'bg-apple-gray-200'
-              }`}
-            >
-              <motion.span
-                animate={{ x: isFriendsOnly ? 22 : 2 }}
-                transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                className="inline-block h-5 w-5 rounded-full bg-white shadow-md"
-              />
-            </button>
           </div>
         </section>
       </div>

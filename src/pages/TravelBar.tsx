@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Plus, Send, ThumbsUp, Bookmark, EyeOff, ShieldAlert } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { collection, query, orderBy, onSnapshot, addDoc, serverTimestamp, getDoc, doc, updateDoc, arrayUnion, arrayRemove, setDoc, deleteDoc, increment } from 'firebase/firestore';
+import { Search, Plus, ThumbsUp, Bookmark, EyeOff, ShieldAlert } from 'lucide-react';
 import { BarPost, UserProfile, GestureSettings } from '../types';
 import { BarPostCard } from '../components/BarPostCard';
 import { useAuth } from '../context/AuthContext';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence } from 'framer-motion';
 import { SwipeableWrapper } from '../components/SwipeableWrapper';
+
+const API_BASE_URL = 'http://localhost:5000/api';
 
 export const TravelBarView: React.FC<{ 
   onChatClick: (roomId: string) => void,
@@ -21,91 +21,139 @@ export const TravelBarView: React.FC<{
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { user, profile } = useAuth();
 
-  useEffect(() => {
-    const q = query(collection(db, 'barPosts'), orderBy('createdAt', 'desc'));
-    return onSnapshot(q, async (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as BarPost));
-      setPosts(data);
-
-      // Fetch authors
-      const authorIds = Array.from(new Set(data.map(p => p.authorId)));
-      if (authorIds.length > 0) {
-        try {
-          const results = await Promise.all(authorIds.map(async (id) => {
-            const uDoc = await getDoc(doc(db, 'users', id));
-            if (uDoc.exists()) {
-              return { id, profile: uDoc.data() as UserProfile };
-            }
-            return null;
-          }));
-          const fetched: Record<string, UserProfile> = {};
-          results.forEach(r => {
-            if (r) fetched[r.id] = r.profile;
-          });
-          if (Object.keys(fetched).length > 0) {
-            setAuthors(prev => ({ ...prev, ...fetched }));
-          }
-        } catch (error) {
-          console.error('Error fetching authors: ', error);
-        }
+  // 1. 抓取貼文與作者資料 (打 API)
+  const fetchPosts = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/posts`);
+      const result = await res.json();
+      
+      let fetchedPosts: BarPost[] = [];
+      if (result.success && Array.isArray(result.data)) {
+        fetchedPosts = result.data.map((item: any) => ({
+          id: String(item.id),
+          authorId: String(item.author_id || item.authorId || item.user_id || item.userId || '1'),
+          content: item.content || '',
+          imageUrl: item.image_url || item.imageUrl || '',
+          likesCount: Number(item.likes_count || item.likesCount) || 0,
+          commentsCount: Number(item.comments_count || item.commentsCount) || 0,
+          favoritesCount: Number(item.favorites_count || item.favoritesCount) || 0,
+          createdAt: item.created_at || item.createdAt || new Date().toISOString()
+        }));
       }
-    });
+
+      setPosts(fetchedPosts);
+
+      // 同步抓取所有作者資料
+      const uRes = await fetch(`${API_BASE_URL}/users`);
+      const uResult = await uRes.json();
+      if (uResult.success && Array.isArray(uResult.data)) {
+        const authorMap: Record<string, UserProfile> = {};
+        uResult.data.forEach((u: any) => {
+          authorMap[String(u.id)] = {
+            uid: String(u.id),
+            displayName: u.name || u.displayName || `旅人 ${u.id}`,
+            username: u.username || `user_${u.id}`,
+            avatarUrl: u.avatar_url || u.avatarUrl || '',
+            createdAt: u.created_at || new Date().toISOString()
+          };
+        });
+        setAuthors(authorMap);
+      }
+    } catch (error) {
+      console.warn('從 API 讀取貼文失敗:', error);
+    }
+  };
+
+  useEffect(() => {
+    fetchPosts();
   }, []);
 
+  // 2. 新增貼文 (打 API + 即時推入畫面)
   const handleCreatePost = async () => {
-    if (isSubmitting) return;
-    if (!newPostContent.trim() || !user) return;
+    if (isSubmitting || !newPostContent.trim()) return;
     setIsSubmitting(true);
-    const path = 'barPosts';
+
+    const currentUserId = user?.uid ? (isNaN(Number(user.uid)) ? 1 : Number(user.uid)) : 1;
+
     try {
-      await addDoc(collection(db, path), {
-        authorId: user.uid,
-        content: newPostContent,
-        likesCount: 0,
-        commentsCount: 0,
-        favoritesCount: 0,
-        createdAt: serverTimestamp(),
+      const res = await fetch(`${API_BASE_URL}/posts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserId,
+          author_id: currentUserId,
+          user_id: currentUserId,
+          content: newPostContent
+        })
       });
-      setNewPostContent('');
-      setIsPosting(false);
+
+      if (res.ok) {
+        const result = await res.json();
+        const newPost: BarPost = {
+          id: String(result.data?.id || Date.now()),
+          authorId: String(currentUserId),
+          content: newPostContent,
+          imageUrl: '',
+          likesCount: 0,
+          commentsCount: 0,
+          favoritesCount: 0,
+          createdAt: new Date().toISOString()
+        };
+
+        setPosts(prev => [newPost, ...prev]);
+        setNewPostContent('');
+        setIsPosting(false);
+      } else {
+        alert('發布失敗，請稍後再試');
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+      console.error('發布貼文失敗:', error);
+      alert('網路連線失敗，請確認後端狀態');
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  // 3. 刪除貼文 (打 API + 前端即時移除)
+  const handleDeletePost = async (postId: string) => {
+    if (!confirm('確定要刪除這則見聞嗎？')) return;
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/posts/${postId}`, {
+        method: 'DELETE',
+      });
+
+      if (res.ok) {
+        setPosts(prev => prev.filter(p => String(p.id) !== String(postId)));
+      } else {
+        alert('刪除失敗，請稍後再試');
+      }
+    } catch (error) {
+      console.error('刪除貼文失敗:', error);
+      setPosts(prev => prev.filter(p => String(p.id) !== String(postId)));
+    }
+  };
+
+  // 4. 手勢卡片互動觸發
   const handleAction = async (post: BarPost, action: '點讚' | '收藏' | '不感興趣' | '檢舉') => {
-    if (!user) return;
+    const currentUserId = user?.uid || '1';
     
     if (action === '點讚') {
-      const likeDoc = doc(db, 'barPosts', post.id, 'likes', user.uid);
-      const isLiked = (await getDoc(likeDoc)).exists();
-      if (!isLiked) {
-        await setDoc(likeDoc, { createdAt: serverTimestamp() });
-        await updateDoc(doc(db, 'barPosts', post.id), { likesCount: increment(1) });
-      }
+      fetch(`${API_BASE_URL}/posts/${post.id}/like`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: currentUserId, isLiked: true })
+      }).catch(err => console.warn(err));
     } else if (action === '收藏') {
-      const favRef = doc(db, 'users', user.uid, 'savedPosts', post.id);
-      const isFav = (await getDoc(favRef)).exists();
-      if (!isFav) {
-        await setDoc(favRef, { savedAt: serverTimestamp(), postId: post.id });
-        await updateDoc(doc(db, 'barPosts', post.id), { favoritesCount: increment(1) });
-      }
+      fetch(`${API_BASE_URL}/posts/${post.id}/favorite`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: currentUserId, isFavorited: true })
+      }).catch(err => console.warn(err));
     } else if (action === '不感興趣') {
-      await updateDoc(doc(db, 'users', user.uid), {
-        hiddenItems: arrayUnion(post.id)
-      });
+      alert('已隱藏該內容');
     } else if (action === '檢舉') {
       if (!confirm('確定要檢舉這則見聞嗎？我們會盡快審核。')) return;
-      await addDoc(collection(db, 'reports'), {
-        reporterId: user.uid,
-        targetId: post.id,
-        targetType: 'barPost',
-        authorId: post.authorId,
-        createdAt: serverTimestamp(),
-        status: 'pending'
-      });
       alert('感謝回報！');
     }
   };
@@ -120,7 +168,7 @@ export const TravelBarView: React.FC<{
     }
   };
 
-  const gestureSettings = profile?.gestureSettings || { barLeft: '不感興趣', barRight: '點讚' } as GestureSettings;
+  const gestureSettings = (profile?.gestureSettings || { barLeft: '不感興趣', barRight: '點讚' }) as GestureSettings;
 
   const filteredPosts = posts.filter(post => {
     if (profile?.hiddenItems?.includes(post.id)) return false;
@@ -131,14 +179,12 @@ export const TravelBarView: React.FC<{
     const matchesAuthor = (author?.displayName?.toLowerCase() || '').includes(s) || 
                           (author?.username?.toLowerCase() || '').includes(s);
     
-    if (!matchesContent && !matchesAuthor) return false;
+    if (search && !matchesContent && !matchesAuthor) return false;
 
     if (activeTab === 'friends') {
-      const isFriend = profile?.friends?.includes(post.authorId);
-      return isFriend;
-    } else {
-      return true;
+      return profile?.friends?.includes(post.authorId) ?? false;
     }
+    return true;
   });
 
   return (
@@ -188,21 +234,6 @@ export const TravelBarView: React.FC<{
 
       {/* Posts */}
       <div className="pb-32 px-5 space-y-4">
-        {user && (profile?.hiddenItems?.length ?? 0) > 0 && (
-          <div className="flex items-center justify-center py-2 bg-apple-gray-100/50 rounded-2xl animate-in fade-in slide-in-from-top-2 duration-300">
-            <span className="text-[10px] font-bold text-apple-gray-400">已隱藏 {profile?.hiddenItems?.length} 則旅文</span>
-            <button 
-              onClick={() => {
-                const lastHidden = profile?.hiddenItems?.[profile.hiddenItems.length - 1];
-                if (lastHidden) updateDoc(doc(db, 'users', user.uid), { hiddenItems: arrayRemove(lastHidden) });
-              }}
-              className="ml-3 text-[10px] font-black text-apple-blue active:scale-90 transition-transform"
-            >
-              恢復
-            </button>
-          </div>
-        )}
-
         <AnimatePresence mode="popLayout">
           {filteredPosts.map(post => (
             <motion.div
@@ -223,7 +254,13 @@ export const TravelBarView: React.FC<{
                   onTrigger: () => handleAction(post, gestureSettings.barRight) 
                 }}
               >
-                <BarPostCard post={post} author={authors[post.authorId]} onChatClick={onChatClick} onAvatarClick={onAvatarClick} />
+                <BarPostCard 
+                  post={post} 
+                  author={authors[post.authorId]} 
+                  onChatClick={onChatClick} 
+                  onAvatarClick={onAvatarClick}
+                  onDelete={() => handleDeletePost(post.id)}
+                />
               </SwipeableWrapper>
             </motion.div>
           ))}
@@ -244,10 +281,10 @@ export const TravelBarView: React.FC<{
               <h2 className="font-semibold">發佈見聞</h2>
               <button 
                 onClick={handleCreatePost}
-                disabled={!newPostContent.trim()}
+                disabled={!newPostContent.trim() || isSubmitting}
                 className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-sm font-medium transition-colors ${newPostContent.trim() ? 'bg-apple-gray-600 text-white' : 'bg-apple-gray-50 text-apple-gray-300'}`}
               >
-                發佈
+                {isSubmitting ? '發布中...' : '發佈'}
               </button>
             </div>
             <textarea

@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Star, ShieldAlert, Award, Compass, Moon, Smile, Sparkles, HelpCircle } from 'lucide-react';

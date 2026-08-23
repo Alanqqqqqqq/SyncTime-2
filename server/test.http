@@ -1,0 +1,21 @@
+### 1. 測試取得所有行程 (GET)
+GET http://localhost:5000/api/trips
+
+###
+
+### 2. 測試新增一個行程 (POST)
+POST http://localhost:5000/api/trips
+Content-Type: application/json
+
+{
+  "author_id": 1,
+  "country": "日本",
+  "cities": ["東京", "橫濱"],
+  "start_date": "2026-10-01",
+  "end_date": "2026-10-05",
+  "total_people": 4,
+  "recruiting_count": 2
+}
+
+### 3. 測試取得單一行程詳情 (GET)
+GET http://localhost:5000/api/trips/46d57aa5-4403-4fc9-b97b-9849a97dedf3

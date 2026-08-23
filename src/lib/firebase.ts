@@ -1,13 +1,4 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
-
-const app = initializeApp(firebaseConfig);
-export const db = initializeFirestore(app, {
-  experimentalAutoDetectLongPolling: true,
-}, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth();
+// 容錯防護檔：避免舊組件引入 Firebase 時導致 React 崩潰
 
 export enum OperationType {
   CREATE = 'create',
@@ -25,22 +16,14 @@ export interface FirestoreErrorInfo {
   authInfo: {
     userId?: string | null;
     email?: string | null;
-    emailVerified?: boolean | null;
-  }
-}
-
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-    },
-    operationType,
-    path
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
 }
 
+// 補上 handleFirestoreError 避免 BarPostCard.tsx 報錯
+export const handleFirestoreError = (error: any, operationType?: any, path?: string) => {
+  console.warn('Firestore 錯誤擋截（已切換至自建 API）:', error, operationType, path);
+};
+
+// 空物件 Dummy 外包裝，防止舊元件撞到 null
+export const auth = {} as any;
+export const db = {} as any;

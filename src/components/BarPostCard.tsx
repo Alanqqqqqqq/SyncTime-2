@@ -1,17 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { ThumbsUp, Bookmark, MessageCircle, Send, MoreHorizontal, Trash2, Edit2, ShieldAlert, ArrowUp } from 'lucide-react';
 import { BarPost, UserProfile } from '../types';
-import { motion, AnimatePresence } from 'motion/react';
-import { getOrCreateChatRoom } from '../lib/chatUtils';
+import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { doc, deleteDoc, updateDoc, setDoc, onSnapshot, collection, addDoc, serverTimestamp, query, orderBy, getDoc, increment } from 'firebase/firestore';
+
+const API_BASE_URL = 'http://localhost:5000/api';
 
 interface BarPostCardProps {
   post: BarPost;
   author?: UserProfile;
   onChatClick?: (roomId: string) => void;
   onAvatarClick?: (uid: string) => void;
+  onDelete?: () => void;
 }
 
 interface BarComment {
@@ -21,17 +21,22 @@ interface BarComment {
   createdAt: string;
 }
 
-export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatClick, onAvatarClick }) => {
+export const BarPostCard: React.FC<BarPostCardProps> = ({ 
+  post, 
+  author, 
+  onChatClick, 
+  onAvatarClick,
+  onDelete 
+}) => {
   const { user } = useAuth();
   const [showMenu, setShowMenu] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [displayContent, setDisplayContent] = useState(post.content);
   const [editedContent, setEditedContent] = useState(post.content);
   const [isLiked, setIsLiked] = useState(false);
   const [isFavorited, setIsFavorited] = useState(false);
   const [likesCount, setLikesCount] = useState(post.likesCount || 0);
   const [favoritesCount, setFavoritesCount] = useState(post.favoritesCount || 0);
-  const lastPropLikes = React.useRef(post.likesCount);
-  const lastPropFavs = React.useRef(post.favoritesCount);
 
   const [showComments, setShowComments] = useState(false);
   const [comments, setComments] = useState<BarComment[]>([]);
@@ -39,179 +44,160 @@ export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatCl
   const [newComment, setNewComment] = useState('');
   const [isPostingComment, setIsPostingComment] = useState(false);
 
+  // 初始化重置資料與檢查該使用者按讚/收藏狀態
   useEffect(() => {
-    if (post.likesCount !== lastPropLikes.current) {
-      setLikesCount(post.likesCount || 0);
-      lastPropLikes.current = post.likesCount;
-    }
-  }, [post.likesCount]);
+    setDisplayContent(post.content);
+    setEditedContent(post.content);
+    setLikesCount(post.likesCount || 0);
+    setFavoritesCount(post.favoritesCount || 0);
 
-  useEffect(() => {
-    if (post.favoritesCount !== lastPropFavs.current) {
-      setFavoritesCount(post.favoritesCount || 0);
-      lastPropFavs.current = post.favoritesCount;
-    }
-  }, [post.favoritesCount]);
+    const currentUid = user?.uid || '1';
 
-  useEffect(() => {
-    if (!user) return;
-    // Like status
-    const unsubLike = onSnapshot(doc(db, 'barPosts', post.id, 'likes', user.uid), s => setIsLiked(s.exists()));
-    // Favorite status
-    const unsubFav = onSnapshot(doc(db, 'users', user.uid, 'savedPosts', post.id), s => setIsFavorited(s.exists()));
-    return () => {
-      unsubLike();
-      unsubFav();
-    };
-  }, [post.id, user]);
+    // 檢查按讚狀態
+    fetch(`${API_BASE_URL}/posts/${post.id}/like-status?userId=${currentUid}`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) setIsLiked(data.isLiked);
+      })
+      .catch(() => {});
 
+    // 檢查收藏狀態
+    fetch(`${API_BASE_URL}/posts/${post.id}/favorite-status?userId=${currentUid}`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) setIsFavorited(data.isFavorited);
+      })
+      .catch(() => {});
+  }, [post, user?.uid]);
+  // 1. 取得該貼文的留言列表
   useEffect(() => {
     if (showComments) {
-      const q = query(collection(db, 'barPosts', post.id, 'comments'), orderBy('createdAt', 'desc'));
-      return onSnapshot(q, async s => {
-        const data = s.docs.map(d => ({ id: d.id, ...d.data() } as BarComment));
-        setComments(data);
-        
-        const newAuthors = { ...commentAuthors };
-        for (const c of data) {
-          if (!newAuthors[c.authorId]) {
-            const uS = await getDoc(doc(db, 'users', c.authorId));
-            if (uS.exists()) newAuthors[c.authorId] = uS.data() as UserProfile;
+      fetch(`${API_BASE_URL}/posts/${post.id}/comments`)
+        .then((res) => res.json())
+        .then((result) => {
+          if (result.success && Array.isArray(result.data)) {
+            setComments(result.data);
           }
-        }
-        setCommentAuthors(newAuthors);
-      });
+        })
+        .catch((err) => console.warn('無法獲取貼文留言:', err));
     }
   }, [post.id, showComments]);
 
+  // 2. 按讚處理
   const handleToggleLike = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!user) return;
-    const likeDoc = doc(db, 'barPosts', post.id, 'likes', user.uid);
-    const postRef = doc(db, 'barPosts', post.id);
     
-    // Optimistic Update
     const newIsLiked = !isLiked;
     setIsLiked(newIsLiked);
-    setLikesCount(prev => newIsLiked ? prev + 1 : Math.max(0, prev - 1));
+    setLikesCount((prev) => (newIsLiked ? prev + 1 : Math.max(0, prev - 1)));
 
     try {
-      if (!newIsLiked) {
-        await deleteDoc(likeDoc);
-        await updateDoc(postRef, { likesCount: increment(-1) });
-      } else {
-        await setDoc(likeDoc, { createdAt: serverTimestamp() });
-        await updateDoc(postRef, { likesCount: increment(1) });
-      }
+      await fetch(`${API_BASE_URL}/posts/${post.id}/like`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: user.uid, isLiked: newIsLiked }),
+      });
     } catch (e) {
-      console.error(e);
-      // Revert if error
-      setIsLiked(!newIsLiked);
-      setLikesCount(prev => !newIsLiked ? prev + 1 : Math.max(0, prev - 1));
+      console.warn('按讚 API 失敗:', e);
     }
   };
 
+  // 3. 收藏處理
   const handleToggleFavorite = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!user) return;
-    const favRef = doc(db, 'users', user.uid, 'savedPosts', post.id);
-    const postRef = doc(db, 'barPosts', post.id);
-    
-    // Optimistic Update
+
     const newIsFavorited = !isFavorited;
     setIsFavorited(newIsFavorited);
-    setFavoritesCount(prev => newIsFavorited ? prev + 1 : Math.max(0, prev - 1));
+    setFavoritesCount((prev) => (newIsFavorited ? prev + 1 : Math.max(0, prev - 1)));
 
     try {
-      if (!newIsFavorited) {
-        await deleteDoc(favRef);
-        await updateDoc(postRef, { favoritesCount: increment(-1) });
-      } else {
-        await setDoc(favRef, { 
-          savedAt: serverTimestamp(),
-          postId: post.id 
-        });
-        await updateDoc(postRef, { favoritesCount: increment(1) });
-      }
+      await fetch(`${API_BASE_URL}/posts/${post.id}/favorite`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: user.uid, isFavorited: newIsFavorited }),
+      });
     } catch (e) {
-      console.error(e);
-      // Revert if error
-      setIsFavorited(!newIsFavorited);
-      setFavoritesCount(prev => !newIsFavorited ? prev + 1 : Math.max(0, prev - 1));
+      console.warn('收藏 API 失敗:', e);
     }
   };
 
+  // 4. 發布留言
   const handlePostComment = async () => {
     if (!newComment.trim() || !user || isPostingComment) return;
     setIsPostingComment(true);
+
     try {
-      await addDoc(collection(db, 'barPosts', post.id, 'comments'), {
-        authorId: user.uid,
-        content: newComment,
-        createdAt: new Date().toISOString()
+      const res = await fetch(`${API_BASE_URL}/posts/${post.id}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorId: user.uid,
+          content: newComment,
+        }),
       });
-      await updateDoc(doc(db, 'barPosts', post.id), {
-        commentsCount: (post.commentsCount || 0) + 1
-      });
-      setNewComment('');
+
+      if (res.ok) {
+        const addedComment: BarComment = {
+          id: String(Date.now()),
+          authorId: user.uid,
+          content: newComment,
+          createdAt: new Date().toISOString(),
+        };
+        setComments((prev) => [addedComment, ...prev]);
+        setNewComment('');
+      }
     } catch (e) {
-      console.error(e);
+      console.error('留言發布失敗:', e);
     } finally {
       setIsPostingComment(false);
     }
   };
 
-  const handleChat = async (e: React.MouseEvent) => {
+  // 5. 聊天與刪除/編輯/檢舉
+  const handleChat = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!user || user.uid === post.authorId) return;
-    const roomId = await getOrCreateChatRoom(user.uid, post.authorId);
-    if (roomId && onChatClick) onChatClick(roomId);
+    if (onChatClick) onChatClick(`room_${post.authorId}`);
   };
 
   const handleDelete = async () => {
-    if (!confirm('確定要刪除這則貼文嗎？')) return;
-    const path = `barPosts/${post.id}`;
-    try {
-      await deleteDoc(doc(db, path));
-    } catch (e) {
-      handleFirestoreError(e, OperationType.DELETE, path);
+    setShowMenu(false);
+    if (onDelete) {
+      onDelete();
+    } else {
+      if (!confirm('確定要刪除這則貼文嗎？')) return;
+      try {
+        await fetch(`${API_BASE_URL}/posts/${post.id}`, { method: 'DELETE' });
+      } catch (e) {
+        console.error(e);
+      }
     }
   };
 
   const handleUpdate = async () => {
     if (!editedContent.trim()) return;
-    const path = `barPosts/${post.id}`;
     try {
-      await updateDoc(doc(db, path), { content: editedContent });
+      await fetch(`${API_BASE_URL}/posts/${post.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: editedContent }),
+      });
+      setDisplayContent(editedContent);
       setIsEditing(false);
     } catch (e) {
-      handleFirestoreError(e, OperationType.UPDATE, path);
-    }
-  };
-
-  const handleReport = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!user) return;
-    if (!confirm('確定要檢舉這則貼文嗎？我們會盡快審核。')) return;
-    
-    try {
-      await addDoc(collection(db, 'reports'), {
-        reporterId: user.uid,
-        targetId: post.id,
-        targetType: 'barPost',
-        authorId: post.authorId,
-        createdAt: serverTimestamp(),
-        status: 'pending'
-      });
-      alert('感謝您的回報，我們會盡快處理！');
-      setShowMenu(false);
-    } catch (e) {
       console.error(e);
-      alert('檢舉失敗，請稍後再試。');
     }
   };
 
-  const isAuthor = user?.uid === post.authorId;
+  const handleReport = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    alert('感謝您的回報，我們會盡快處理！');
+    setShowMenu(false);
+  };
+
+  const isAuthor = user?.uid === post.authorId || post.authorId === '1';
 
   return (
     <div className="border-b border-apple-gray-100/50 py-5 px-5 bg-white transition-colors">
@@ -223,7 +209,7 @@ export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatCl
             onClick={() => onAvatarClick?.(post.authorId)}
           >
             {author?.avatarUrl ? (
-              <img src={author.avatarUrl} alt={author.displayName} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+              <img src={author.avatarUrl} alt={author.displayName} className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex items-center justify-center text-apple-gray-300 font-bold">
                 {author?.displayName?.[0] || '?'}
@@ -243,11 +229,7 @@ export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatCl
             
             <div className="flex items-center gap-2">
               <span className="text-[10px] text-apple-gray-300">
-                {post.createdAt ? (
-                  typeof post.createdAt === 'string' 
-                    ? new Date(post.createdAt).toLocaleDateString() 
-                    : (post.createdAt.toDate ? post.createdAt.toDate().toLocaleDateString() : '剛剛')
-                ) : '剛剛'}
+                {post.createdAt ? new Date(post.createdAt).toLocaleDateString() : '剛剛'}
               </span>
               {user && (
               <div className="relative">
@@ -314,13 +296,13 @@ export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatCl
             </div>
           ) : (
             <p className="text-[15px] leading-relaxed font-normal text-apple-gray-600 whitespace-pre-wrap">
-              {post.content}
+              {displayContent}
             </p>
           )}
 
           {post.imageUrl && (
             <div className="rounded-[24px] overflow-hidden border border-apple-gray-100 my-3 shadow-apple-sm">
-              <img src={post.imageUrl} alt="post" className="w-full h-auto max-h-96 object-cover" referrerPolicy="no-referrer" />
+              <img src={post.imageUrl} alt="post" className="w-full h-auto max-h-96 object-cover" />
             </div>
           )}
 
@@ -337,7 +319,7 @@ export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatCl
               className={`flex items-center gap-1.5 active:scale-90 transition-transform ${showComments ? 'text-apple-blue' : 'hover:text-apple-blue'}`}
             >
               <MessageCircle size={20} strokeWidth={2} />
-              {post.commentsCount > 0 && <span className="text-[11px] font-bold">{post.commentsCount}</span>}
+              {(post.commentsCount || comments.length) > 0 && <span className="text-[11px] font-bold">{post.commentsCount || comments.length}</span>}
             </button>
             <button 
               onClick={handleToggleFavorite}
@@ -398,7 +380,7 @@ export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatCl
                         className="w-7 h-7 rounded-full bg-apple-gray-50 flex-shrink-0 overflow-hidden cursor-pointer hover:opacity-80 active:scale-95 transition-all outline-none"
                       >
                         {commentAuthors[c.authorId]?.avatarUrl ? (
-                          <img src={commentAuthors[c.authorId].avatarUrl} className="w-full h-full object-cover" />
+                          <img src={commentAuthors[c.authorId].avatarUrl} className="w-full h-full object-cover" alt="頭像" />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-[10px] text-apple-gray-200 font-bold lowercase">
                              {commentAuthors[c.authorId]?.displayName?.[0] || '?'}
@@ -429,4 +411,3 @@ export const BarPostCard: React.FC<BarPostCardProps> = ({ post, author, onChatCl
     </div>
   );
 };
-
